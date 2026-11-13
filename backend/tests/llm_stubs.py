@@ -29,6 +29,8 @@ class FakeOllama:
     self.fail_titles: set[str] = set()
     # Raised from every call, e.g. to act as if Ollama were down.
     self.error: Exception | None = None
+    # Replies served in order before falling back to `reply`.
+    self.queued_replies: list[dict[str, Any]] = []
 
   async def __call__(
     self,
@@ -44,4 +46,6 @@ class FakeOllama:
     for title in self.fail_titles:
       if user_prompt.startswith(f"Title: {title}\n"):
         raise RuntimeError("boom")
+    if self.queued_replies:
+      return self.queued_replies.pop(0)
     return self.reply

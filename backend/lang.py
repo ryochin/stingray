@@ -18,6 +18,18 @@ class LangProfile:
   name: str
   scripts: tuple[re.Pattern[str], ...] = ()
   tlds: tuple[str, ...] = ()
+  # Scripts that must not appear in LLM output written in this language,
+  # unless the source text already contains them.
+  foreign_scripts: tuple[re.Pattern[str], ...] = ()
+  # Extra instruction appended to LLM prompts that write in this language.
+  script_rule: str = ""
+
+
+# Hangul Jamo, Compatibility Jamo, Jamo Extended-A, Syllables, Jamo Extended-B,
+# and the halfwidth forms.
+_HANGUL_RE: re.Pattern[str] = re.compile(
+  r"[\u1100-\u11FF\u3130-\u318F\uA960-\uA97F\uAC00-\uD7AF\uD7B0-\uD7FF\uFFA0-\uFFDC]"
+)
 
 
 PROFILES: dict[str, LangProfile] = {
@@ -26,6 +38,10 @@ PROFILES: dict[str, LangProfile] = {
     name="Japanese",
     scripts=(re.compile(r"[\u3040-\u309F\u30A0-\u30FF]"),),
     tlds=(".jp",),
+    # Small multilingual models occasionally drift into Korean mid-sentence
+    # when writing Japanese, as the two share much of their grammar.
+    foreign_scripts=(_HANGUL_RE,),
+    script_rule=("Write Japanese text in kanji and kana only. Never use Korean Hangul characters."),
   ),
   # English is registered for naming only, not for detection: there is no
   # script or TLD that identifies English without also matching many other
@@ -96,3 +112,23 @@ def display_name(lang_code: str) -> str:
   # so that e.g. native_lang="fr" does not silently produce English output.
   profile = PROFILES.get(lang_code)
   return profile.name if profile else lang_code
+
+
+def script_rule(lang_code: str) -> str:
+  """Return the extra prompt instruction for writing in `lang_code`, or ""."""
+  profile = PROFILES.get(lang_code)
+  return profile.script_rule if profile else ""
+
+
+def foreign_script_leak(output: str, source: str, lang_code: str) -> bool:
+  """Whether `output`, written in `lang_code`, contains a script foreign to it.
+
+  A script that already appears in `source` is allowed, so that quoting or
+  translating text that legitimately contains it is not flagged.
+  """
+  profile = PROFILES.get(lang_code)
+  if profile is None:
+    return False
+  return any(
+    pattern.search(output) and not pattern.search(source) for pattern in profile.foreign_scripts
+  )

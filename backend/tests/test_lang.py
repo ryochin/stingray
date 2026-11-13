@@ -114,3 +114,39 @@ class TestDisplayName:
     # native_lang="fr" would produce English output in summarizer prompts.
     assert lang.display_name("fr") == "fr"
     assert lang.display_name("zh") == "zh"
+
+
+class TestForeignScriptLeak:
+  # Hangul is the subject under test: Japanese output must not contain it.
+  def test_hangul_in_japanese_output_leaks(self):
+    assert lang.foreign_script_leak("理由は 아니다", "isn't the reason", "ja") is True
+
+  @pytest.mark.parametrize(
+    "char",
+    ["\u1100", "\u3131", "\ua960", "\uac00", "\ud7a3", "\ud7b0", "\uffa1", "\uffdc"],
+  )
+  def test_every_hangul_block_leaks(self, char: str):
+    assert lang.foreign_script_leak(f"理由{char}", "reason", "ja") is True
+
+  def test_hangul_in_source_allows_another_hangul_block(self):
+    # Halfwidth Hangul in the source still marks the article as Korean-bearing.
+    assert lang.foreign_script_leak("서울", "\uffa1", "ja") is False
+
+  def test_hangul_already_in_source_is_allowed(self):
+    assert lang.foreign_script_leak("서울のデザイン", "서울 design students", "ja") is False
+
+  def test_clean_japanese_output_does_not_leak(self):
+    assert lang.foreign_script_leak("理由ではない", "isn't the reason", "ja") is False
+
+  def test_language_without_foreign_scripts_never_leaks(self):
+    assert lang.foreign_script_leak("아니다", "x", "en") is False
+    assert lang.foreign_script_leak("아니다", "x", "fr") is False
+
+
+class TestScriptRule:
+  def test_japanese_forbids_hangul(self):
+    assert "Hangul" in lang.script_rule("ja")
+
+  def test_other_languages_have_no_rule(self):
+    assert lang.script_rule("en") == ""
+    assert lang.script_rule("fr") == ""

@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 
@@ -7,6 +8,49 @@ import lang
 import log
 from llm import call_ollama
 from models import Article
+
+# Attempts per article when the reply leaks a script foreign to the target
+# language: the first call plus retries. Each attempt may itself retry on
+# invalid JSON inside call_ollama, so the request count is bounded by the product.
+_SCRIPT_LEAK_ATTEMPTS = 3
+
+
+def _rule_suffix(native_lang: str) -> str:
+  rule = lang.script_rule(native_lang)
+  return f"\n{rule}" if rule else ""
+
+
+def _leaked_fields(data: dict[str, Any], source: str, native_lang: str) -> list[str]:
+  return [
+    key
+    for key, value in data.items()
+    if isinstance(value, str) and lang.foreign_script_leak(value, source, native_lang)
+  ]
+
+
+async def _call_checked(
+  client: httpx.AsyncClient,
+  model: str,
+  prompt: str,
+  user_prompt: str,
+  native_lang: str,
+) -> dict[str, Any]:
+  """Call the LLM, retrying while its reply leaks a script foreign to `native_lang`.
+
+  Raises ValueError when every attempt leaks, so the article counts as failed
+  and is retried on a later run instead of storing mixed-language text.
+  """
+  leaked: list[str] = []
+  for attempt in range(_SCRIPT_LEAK_ATTEMPTS):
+    data = await call_ollama(client, model, prompt, user_prompt)
+    leaked = _leaked_fields(data, user_prompt, native_lang)
+    if not leaked:
+      return data
+    log.warn(
+      f"    LLM reply leaked a foreign script in {', '.join(leaked)} "
+      f"(attempt {attempt + 1}/{_SCRIPT_LEAK_ATTEMPTS})"
+    )
+  raise ValueError(f"LLM reply kept leaking a foreign script in {', '.join(leaked)}")
 
 
 def _translate_and_summarize_prompt(native_lang: str) -> str:
@@ -17,7 +61,7 @@ Given an article in a foreign language, return a JSON object with two fields:
 - "title_translated": The article title translated into {name}.
 - "summary": A 2-3 sentence summary of the article in {name}, focusing on key facts and significance.
 
-Return ONLY valid JSON, no markdown fences or extra text."""
+Return ONLY valid JSON, no markdown fences or extra text.{_rule_suffix(native_lang)}"""
 
 
 def _translate_full_prompt(native_lang: str) -> str:
@@ -28,7 +72,7 @@ Given a short article in a foreign language, return a JSON object with two field
 - "title_translated": The article title translated into {name}.
 - "content_translated": The full article content translated into {name}. Preserve the original structure and meaning.
 
-Return ONLY valid JSON, no markdown fences or extra text."""
+Return ONLY valid JSON, no markdown fences or extra text.{_rule_suffix(native_lang)}"""
 
 
 def _translate_title_only_prompt(native_lang: str) -> str:
@@ -40,7 +84,7 @@ Given an article in a foreign language, return a JSON object with one field:
 
 Do NOT translate or summarize the body. Do NOT include any other field.
 
-Return ONLY valid JSON, no markdown fences or extra text."""
+Return ONLY valid JSON, no markdown fences or extra text.{_rule_suffix(native_lang)}"""
 
 
 def _summarize_prompt(native_lang: str) -> str:
@@ -52,7 +96,7 @@ Given an article, return a JSON object with one field:
 
 Do NOT translate or rewrite the title. Do NOT include a "title_translated" field.
 
-Return ONLY valid JSON, no markdown fences or extra text."""
+Return ONLY valid JSON, no markdown fences or extra text.{_rule_suffix(native_lang)}"""
 
 
 async def process_article(
@@ -79,7 +123,7 @@ async def process_article(
 
   if translate and short:
     prompt = _translate_full_prompt(native_lang)
-    data = await call_ollama(client, model, prompt, user_prompt)
+    data = await _call_checked(client, model, prompt, user_prompt, native_lang)
     title_translated = data.get("title_translated", article.title)
     content_translated = data.get("content_translated", "")
     if not isinstance(title_translated, str):
@@ -91,7 +135,7 @@ async def process_article(
   if translate and not summarize:
     # Long foreign article with summary disabled: translate only the title.
     prompt = _translate_title_only_prompt(native_lang)
-    data = await call_ollama(client, model, prompt, user_prompt)
+    data = await _call_checked(client, model, prompt, user_prompt, native_lang)
     title_translated = data.get("title_translated", article.title)
     if not isinstance(title_translated, str):
       title_translated = article.title
@@ -99,7 +143,7 @@ async def process_article(
 
   if translate:
     prompt = _translate_and_summarize_prompt(native_lang)
-    data = await call_ollama(client, model, prompt, user_prompt)
+    data = await _call_checked(client, model, prompt, user_prompt, native_lang)
     title_translated = data.get("title_translated", article.title)
     summary = data.get("summary", "")
     if not isinstance(title_translated, str):
@@ -110,7 +154,7 @@ async def process_article(
 
   # Native language, long content — summarize only
   prompt = _summarize_prompt(native_lang)
-  data = await call_ollama(client, model, prompt, user_prompt)
+  data = await _call_checked(client, model, prompt, user_prompt, native_lang)
   summary = data.get("summary", "")
   if not isinstance(summary, str):
     summary = ""

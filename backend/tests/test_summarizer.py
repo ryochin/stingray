@@ -231,3 +231,87 @@ def test_summarize_all_separates_ollama_side_errors(
 
   assert outcome.failures == 1
   assert outcome.ollama_errors == ({article.url} if on_ollama_side else set())
+
+
+# --- process_article: foreign-script leaks ---
+
+# Hangul is the subject under test: a Japanese reply must not contain it.
+LEAKED = {"title_translated": "理由は 아니다", "summary": "S", "content_translated": "C"}
+CLEAN = {"title_translated": "理由ではない", "summary": "S", "content_translated": "C"}
+
+
+@pytest.mark.parametrize("native_lang", ["ja", "en"])
+def test_every_prompt_carries_the_script_rule_for_its_language(
+  fake: FakeOllama, native_lang: str
+) -> None:
+  modes: list[dict[str, bool]] = [
+    {"translate": True, "summarize": True, "short": True},
+    {"translate": True, "summarize": False},
+    {"translate": True, "summarize": True},
+    {"translate": False, "summarize": True},
+  ]
+
+  async def run() -> None:
+    async with httpx.AsyncClient() as client:
+      for kwargs in modes:
+        await summarizer.process_article(client, _article(), "m", native_lang=native_lang, **kwargs)
+
+  asyncio.run(run())
+  assert len(fake.prompts) == len(modes)
+  for prompt in fake.prompts:
+    assert ("Never use Korean Hangul" in prompt) is (native_lang == "ja")
+
+
+@pytest.mark.parametrize(
+  "kwargs",
+  [
+    {"translate": True, "summarize": True, "short": True},
+    {"translate": True, "summarize": False},
+    {"translate": True, "summarize": True},
+    {"translate": False, "summarize": True},
+  ],
+)
+def test_leaked_reply_is_retried_in_every_mode(fake: FakeOllama, kwargs: dict[str, bool]) -> None:
+  fake.queued_replies = [LEAKED, {**LEAKED, "title_translated": "T", "summary": "아니다"}, CLEAN]
+  _process(_article(), **kwargs)
+  assert len(fake.prompts) == 3
+
+
+def test_retry_returns_the_clean_reply(fake: FakeOllama) -> None:
+  fake.queued_replies = [LEAKED, CLEAN]
+  result = _process(_article(), translate=True, summarize=True)
+  assert result == ("理由ではない", "S", "")
+  assert len(fake.prompts) == 2
+
+
+def test_persistent_leak_raises_after_three_attempts(fake: FakeOllama) -> None:
+  fake.reply = LEAKED
+  with pytest.raises(ValueError, match="title_translated"):
+    _process(_article(), translate=True, summarize=True)
+  assert len(fake.prompts) == 3
+
+
+def test_hangul_in_the_source_is_not_a_leak(fake: FakeOllama) -> None:
+  fake.reply = LEAKED
+  article = Article(
+    title="아니다", url="https://example.com/a", source="src", published=None, content_snippet="b"
+  )
+  result = _process(article, translate=True, summarize=True)
+  assert result == ("理由は 아니다", "S", "")
+  assert len(fake.prompts) == 1
+
+
+def test_persistent_leak_counts_as_a_failure_in_summarize_all(fake: FakeOllama) -> None:
+  fake.reply = LEAKED
+  article = _article()
+  outcome = asyncio.run(
+    summarizer.summarize_all(
+      [article],
+      translate_set={article.url},
+      summarize_set={article.url},
+      native_lang="ja",
+    )
+  )
+  assert outcome.failures == 1
+  assert outcome.ollama_errors == set()
+  assert article.title_translated == ""
