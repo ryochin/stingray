@@ -38,7 +38,7 @@ def _safe_load_json(path: Path) -> dict[str, object] | None:
     if isinstance(result, dict):
       return result  # type: ignore[return-value]
     return None
-  except (json.JSONDecodeError, OSError):
+  except json.JSONDecodeError, OSError:
     log.warn(f"  Warning: corrupted cache {path.name}, ignoring.")
     return None
 

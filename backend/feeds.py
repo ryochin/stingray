@@ -281,7 +281,7 @@ def _extract_item_images(body: str) -> dict[str, str]:
   images: dict[str, str] = {}
   try:
     root = SafeET.fromstring(body)
-  except (ET.ParseError, defusedxml.DefusedXmlException):
+  except ET.ParseError, defusedxml.DefusedXmlException:
     return images
 
   ns = {
@@ -354,7 +354,7 @@ def _parse_rss(
         try:
           published = datetime(*getattr(entry, attr)[:6], tzinfo=UTC)
           break
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
           pass
 
     raw_html = ""

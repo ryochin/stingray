@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 import app as app_module
 import db
@@ -113,7 +114,9 @@ def test_update_rules_invalid_body_is_422_and_not_stored(rules: dict[str, str]) 
 
 @pytest.mark.parametrize(
   "body",
-  [b"{", b"\xff", b"[" * 100_000 + b"]" * 100_000, b"1" * 5_000],
+  # Since 3.14 json's recursion limit follows the remaining C stack, so 100k
+  # levels can parse fine; a million still overflows.
+  [b"{", b"\xff", b"[" * 1_000_000 + b"]" * 1_000_000, b"1" * 5_000],
   ids=["bad-syntax", "undecodable", "deep-nesting", "huge-int"],
 )
 def test_update_rules_malformed_json_is_422_and_not_stored(body: bytes) -> None:
@@ -126,6 +129,25 @@ def test_update_rules_malformed_json_is_422_and_not_stored(body: bytes) -> None:
     content=body,
     headers={"Content-Type": "application/json"},
   )
+  assert resp.status_code == 422
+  assert resp.json()["detail"] == "Request body must be valid JSON"
+  assert _stored_rules(feed_id) == before
+
+
+def test_update_rules_recursion_error_is_422_and_not_stored(
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  # The depth at which json overflows depends on the thread's stack, so pin
+  # the RecursionError path down without relying on any particular input.
+  async def overflowing_json(_self: Request) -> object:
+    raise RecursionError("maximum recursion depth exceeded")
+
+  feed_id = _insert_feed(web=True)
+  client = _client()
+  assert client.patch(f"/api/feeds/{feed_id}/rules", json=GOOD_RULES).status_code == 200
+  before = _stored_rules(feed_id)
+  monkeypatch.setattr(Request, "json", overflowing_json)
+  resp = client.patch(f"/api/feeds/{feed_id}/rules", json=GOOD_RULES)
   assert resp.status_code == 422
   assert resp.json()["detail"] == "Request body must be valid JSON"
   assert _stored_rules(feed_id) == before

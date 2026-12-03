@@ -248,7 +248,9 @@ class TestParseOpmlExtractionRules:
       pytest.param('{"item":".x","title":".t","link":".t","bogus":"1"}', id="unknown-key"),
       pytest.param('{"item":".x","title":".t"}', id="missing-required"),
       pytest.param('{"item":".x[","title":".t","link":".t"}', id="bad-selector"),
-      pytest.param("[" * 100_000, id="deep-nesting"),
+      # Unclosed, so this is a ValueError unless json overflows first; since
+      # 3.14 that takes about a million levels rather than 100k.
+      pytest.param("[" * 1_000_000, id="deep-nesting"),
     ],
   )
   def test_invalid_rules_fall_back_to_unconfigured(
@@ -256,6 +258,18 @@ class TestParseOpmlExtractionRules:
   ):
     # The feed is kept as a web feed with no rules rather than dropped.
     assert _import_rules(rules_attr) == "{}"
+    assert "dropped invalid extraction rules for 'W'" in capsys.readouterr().out
+
+  def test_recursion_error_falls_back_to_unconfigured(
+    self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+  ):
+    # The depth at which json overflows depends on the thread's stack, so pin
+    # the RecursionError path down without relying on any particular input.
+    def overflowing_loads(_raw: str) -> object:
+      raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(opml.json, "loads", overflowing_loads)
+    assert _import_rules('{"item":".x","title":".t","link":".t"}') == "{}"
     assert "dropped invalid extraction rules for 'W'" in capsys.readouterr().out
 
   @pytest.mark.parametrize("rules_attr", ["{}", " { } ", ""])
