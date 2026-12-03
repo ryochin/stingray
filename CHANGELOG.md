@@ -4,6 +4,23 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Entries are dated rather than versioned: there are no version numbers or releases.
 
+## 2026-12-03
+
+Range: (`8447986`, 2026-10-31) – (`ec3bc5f`, 2026-12-03) / 4 commits
+
+### Upgrade notes
+
+- **Rebuild the images and recreate the containers** (`docker compose up -d --build`) as soon as you pull. The backend now uses syntax only Python 3.14 accepts, and `backend/` is bind-mounted into the containers, so an image still on 3.12 fails to import the new code at its next start or fetch
+- A development checkout needs Python 3.14; `uv sync` downloads it if the host does not have it
+
+### Fixed
+
+- **Japanese translations and summaries could switch to Korean mid-sentence.** The local model sometimes drifts into Korean while writing Japanese, and the mixed text was stored because only the shape of the reply was checked; about 0.1% of translated titles were affected. The prompts now ask for kanji and kana only, and a reply containing Hangul that the source does not is retried up to three times. If every attempt still leaks, the article counts as an LLM failure and a later run tries again. Text stored before this change is left as is ([`da0fb91`](https://github.com/ryochin/stingray/commit/da0fb91))
+
+### Changed
+
+- The runtime image, CI and development environment move from Python 3.12 to 3.14, pinned to the 3.14 series ([`bbb0d9c`](https://github.com/ryochin/stingray/commit/bbb0d9c))
+
 ## 2026-10-31
 
 Range: (`750d507`, 2026-10-26) – (`8447986`, 2026-10-31) / 19 commits
